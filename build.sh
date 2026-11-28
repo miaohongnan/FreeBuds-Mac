@@ -36,8 +36,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>FreeBuds</string>
     <key>CFBundleDisplayName</key><string>FreeBuds</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0.1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
@@ -61,8 +61,8 @@ cat > "$WIDGET/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>FreeBudsWidget</string>
     <key>CFBundleDisplayName</key><string>FreeBuds 耳机</string>
     <key>CFBundlePackageType</key><string>XPC!</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0.1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
 <key>DTPlatformName</key><string>macosx</string>

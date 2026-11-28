@@ -17,7 +17,7 @@
 
 ## 下载
 
-不想自己编译的话，可以直接下载 [Releases](https://github.com/miaohongnan/FreeBuds-Mac/releases) 里的 `FreeBuds-Mac-v1.0.0.zip`，解压后把 `FreeBuds.app` 拖进「应用程序」即可。
+不想自己编译的话，可以直接下载 [Releases](https://github.com/miaohongnan/FreeBuds-Mac/releases) 里的 `FreeBuds-Mac-v1.0.1.zip`，解压后把 `FreeBuds.app` 拖进「应用程序」即可。
 
 ## 系统要求
 
