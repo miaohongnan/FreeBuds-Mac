@@ -65,15 +65,18 @@ struct BatteryRing: View {
 struct InEarBadge: View {
     let side: String
     let inEar: Bool
+    var available: Bool = true
 
     var body: some View {
         HStack(spacing: 4) {
             Circle()
-                .fill(inEar ? Color.green : Color.secondary.opacity(0.25))
+                .fill(available ? (inEar ? Color.green : Color.secondary.opacity(0.25))
+                                : Color.secondary.opacity(0.15))
                 .frame(width: 5, height: 5)
-            Text("\(side) \(inEar ? "佩戴" : "摘下")")
+            Text(available ? "\(side) \(inEar ? "佩戴" : "摘下")" : "\(side) --")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(inEar ? .primary : .secondary)
+                .foregroundStyle(available ? (inEar ? Color.primary : Color.secondary)
+                                           : Color.secondary.opacity(0.55))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -127,6 +130,8 @@ struct ChipButton: View {
 struct StatusContent: View {
     @ObservedObject var controller: FreeBudsController
     var compact: Bool = false
+
+    private var isOnline: Bool { controller.link == .connected }
 
     private var linkColor: Color {
         switch controller.link {
@@ -195,16 +200,16 @@ struct StatusContent: View {
 
     private var batteryRow: some View {
         HStack(alignment: .center, spacing: 0) {
-            BatteryRing(title: "左耳", value: controller.state.battery.left,
-                        charging: controller.state.battery.chargingLeft,
+            BatteryRing(title: "左耳", value: isOnline ? controller.state.battery.left : nil,
+                        charging: isOnline && controller.state.battery.chargingLeft,
                         size: compact ? 66 : 72)
                 .frame(maxWidth: .infinity)
-            BatteryRing(title: "右耳", value: controller.state.battery.right,
-                        charging: controller.state.battery.chargingRight,
+            BatteryRing(title: "右耳", value: isOnline ? controller.state.battery.right : nil,
+                        charging: isOnline && controller.state.battery.chargingRight,
                         size: compact ? 66 : 72)
                 .frame(maxWidth: .infinity)
-            BatteryRing(title: "充电盒", value: controller.state.battery.caseLevel,
-                        charging: controller.state.battery.chargingCase,
+            BatteryRing(title: "充电盒", value: isOnline ? controller.state.battery.caseLevel : nil,
+                        charging: isOnline && controller.state.battery.chargingCase,
                         size: compact ? 66 : 72)
                 .frame(maxWidth: .infinity)
         }
@@ -260,14 +265,16 @@ struct StatusContent: View {
                 EmptyView()
             }
         }
+        .opacity(isOnline ? 1 : 0.4)
+        .disabled(!isOnline)
     }
 
     // MARK: In-ear + auto pause
 
     private var footerRow: some View {
         HStack(spacing: 8) {
-            InEarBadge(side: "L", inEar: controller.state.inEarLeft)
-            InEarBadge(side: "R", inEar: controller.state.inEarRight)
+            InEarBadge(side: "L", inEar: controller.state.inEarLeft, available: isOnline)
+            InEarBadge(side: "R", inEar: controller.state.inEarRight, available: isOnline)
             Spacer(minLength: 0)
             Toggle(isOn: Binding(get: { controller.state.autoPause },
                                  set: { controller.setAutoPause($0) })) {
@@ -276,6 +283,8 @@ struct StatusContent: View {
             }
             .toggleStyle(.switch)
             .controlSize(.mini)
+            .disabled(!isOnline)
+            .opacity(isOnline ? 1 : 0.4)
         }
     }
 
