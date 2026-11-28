@@ -15,6 +15,10 @@
 - **开机自启**：默认开启，可在设置里关闭
 - **两种界面**：菜单栏图标（电量百分比）+ 桌面悬浮玻璃面板，面板可置顶、可拖动
 
+## 下载
+
+不想自己编译的话，可以直接下载 [Releases](https://github.com/miaohongnan/FreeBuds-Mac/releases) 里的 `FreeBuds-Mac-v1.0.0.zip`，解压后把 `FreeBuds.app` 拖进「应用程序」即可。
+
 ## 系统要求
 
 - macOS 14 或更新（在 macOS 27.0.1 上实测）
