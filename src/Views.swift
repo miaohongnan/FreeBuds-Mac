@@ -1,0 +1,515 @@
+import SwiftUI
+import AppKit
+
+// MARK: - Small components
+
+struct StatusDot: View {
+    let color: Color
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 6, height: 6)
+            .shadow(color: color.opacity(0.7), radius: 3)
+    }
+}
+
+struct BatteryRing: View {
+    let title: String
+    let value: Int?
+    let charging: Bool
+    var size: CGFloat = 66
+
+    private var ringColor: Color {
+        guard let value else { return Color.gray.opacity(0.35) }
+        if value <= 10 { return .red }
+        if value <= 20 { return .orange }
+        return .green
+    }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            ZStack {
+                Circle()
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 7)
+                Circle()
+                    .trim(from: 0, to: max(0.02, CGFloat(value ?? 0) / 100.0))
+                    .stroke(
+                        AngularGradient(colors: [ringColor.opacity(0.75), ringColor],
+                                        center: .center, startAngle: .degrees(-90), endAngle: .degrees(270)),
+                        style: StrokeStyle(lineWidth: 7, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeInOut(duration: 0.45), value: value)
+
+                VStack(spacing: 0) {
+                    if charging {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.yellow)
+                    }
+                    Text(value.map { "\($0)" } ?? "--")
+                        .font(.system(size: size * 0.25, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(value == nil ? .secondary : .primary)
+                }
+            }
+            .frame(width: size, height: size)
+
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct InEarBadge: View {
+    let side: String
+    let inEar: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(inEar ? Color.green : Color.secondary.opacity(0.25))
+                .frame(width: 5, height: 5)
+            Text("\(side) \(inEar ? "佩戴" : "摘下")")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(inEar ? .primary : .secondary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+    }
+}
+
+struct SegmentButton: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(selected ? Color.accentColor : Color.primary.opacity(0.05))
+                )
+                .foregroundStyle(selected ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct ChipButton: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule().fill(selected ? Color.accentColor.opacity(0.9) : Color.primary.opacity(0.06))
+                )
+                .foregroundStyle(selected ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Status content (popover + floating panel)
+
+struct StatusContent: View {
+    @ObservedObject var controller: FreeBudsController
+    var compact: Bool = false
+
+    private var linkColor: Color {
+        switch controller.link {
+        case .connected: return .green
+        case .connecting: return .orange
+        case .failed: return .red
+        case .searching: return .secondary
+        }
+    }
+
+    private var ancLevels: [ANCLevel] {
+        controller.state.supportsDynamic ? [.dynamic, .deep, .balanced, .comfort] : [.deep, .balanced, .comfort]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 14 : 16) {
+            header
+            batteryRow
+            ancSection
+            footerRow
+            Divider().opacity(0.5)
+            actionRow
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(colors: [.accentColor.opacity(0.30), .accentColor.opacity(0.06)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: "headphones")
+                    .font(.system(size: 16, weight: .medium))
+            }
+            .frame(width: 36, height: 36)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("HUAWEI FreeBuds Pro 2")
+                    .font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 5) {
+                    StatusDot(color: linkColor)
+                    Text(controller.link.rawValue)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer()
+
+            if controller.link == .connected {
+                Button("断开") { controller.disconnect() }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+            } else {
+                Button("连接") { controller.connectNow() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .font(.system(size: 11))
+            }
+        }
+    }
+
+    // MARK: Battery
+
+    private var batteryRow: some View {
+        HStack(alignment: .center, spacing: 0) {
+            BatteryRing(title: "左耳", value: controller.state.battery.left,
+                        charging: controller.state.battery.chargingLeft,
+                        size: compact ? 66 : 72)
+                .frame(maxWidth: .infinity)
+            BatteryRing(title: "右耳", value: controller.state.battery.right,
+                        charging: controller.state.battery.chargingRight,
+                        size: compact ? 66 : 72)
+                .frame(maxWidth: .infinity)
+            BatteryRing(title: "充电盒", value: controller.state.battery.caseLevel,
+                        charging: controller.state.battery.chargingCase,
+                        size: compact ? 66 : 72)
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    // MARK: ANC
+
+    private var ancSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("降噪")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if controller.state.ancMode == .anc {
+                    Text("自适应")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 4) {
+                ForEach(ANCMode.allCases) { mode in
+                    SegmentButton(title: mode.title, selected: controller.state.ancMode == mode) {
+                        controller.setANC(mode: mode)
+                    }
+                }
+            }
+
+            switch controller.state.ancMode {
+            case .anc:
+                HStack(spacing: 6) {
+                    ForEach(ancLevels) { level in
+                        ChipButton(title: level.title, selected: controller.state.ancLevel == level) {
+                            controller.setANCLevel(level)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
+            case .awareness:
+                HStack(spacing: 6) {
+                    ChipButton(title: "语音增强", selected: controller.state.ancLevel == .comfort) {
+                        controller.setANCLevel(.comfort)
+                    }
+                    ChipButton(title: "普通", selected: controller.state.ancLevel == .deep) {
+                        controller.setANCLevel(.deep)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
+            case .normal:
+                EmptyView()
+            }
+        }
+    }
+
+    // MARK: In-ear + auto pause
+
+    private var footerRow: some View {
+        HStack(spacing: 8) {
+            InEarBadge(side: "L", inEar: controller.state.inEarLeft)
+            InEarBadge(side: "R", inEar: controller.state.inEarRight)
+            Spacer(minLength: 0)
+            Toggle(isOn: Binding(get: { controller.state.autoPause },
+                                 set: { controller.setAutoPause($0) })) {
+                Text("摘下暂停")
+                    .font(.system(size: 10))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+        }
+    }
+
+    // MARK: Actions
+
+    private var actionRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                AppDelegate.shared?.openSettings()
+            } label: {
+                Label("设置", systemImage: "gearshape")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(.borderless)
+
+            Button {
+                AppDelegate.shared?.togglePanel()
+            } label: {
+                Label("面板", systemImage: "rectangle.on.rectangle")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(.borderless)
+
+            Spacer()
+
+            Button {
+                NSApp.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(.borderless)
+            .help("退出")
+        }
+        .foregroundStyle(.secondary)
+    }
+}
+
+// MARK: - Popover
+
+struct PopoverView: View {
+    @ObservedObject var controller: FreeBudsController
+
+    var body: some View {
+        StatusContent(controller: controller, compact: true)
+            .padding(16)
+            .frame(width: 330)
+    }
+}
+
+// MARK: - Floating desktop card
+
+struct FloatingCardView: View {
+    @ObservedObject var controller: FreeBudsController
+
+    var body: some View {
+        StatusContent(controller: controller, compact: false)
+            .padding(18)
+            .frame(width: 330)
+            .background(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.06)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1
+                    )
+            )
+            .shadow(color: .black.opacity(0.25), radius: 22, y: 10)
+    }
+}
+
+// MARK: - Settings
+
+final class SettingsModel: ObservableObject {
+    @Published var launchAtLogin = LaunchAgent.isEnabled
+    @Published var panelVisible = UserDefaults.standard.object(forKey: "panelVisible") as? Bool ?? true
+    @Published var panelOnTop = UserDefaults.standard.bool(forKey: "panelOnTop")
+}
+
+struct SettingsView: View {
+    @ObservedObject var controller: FreeBudsController
+    @ObservedObject private var model = SettingsModel()
+
+    private var state: EarbudsState { controller.state }
+
+    var body: some View {
+        Form {
+            Section("连接") {
+                Toggle("自动连接此 Mac", isOn: $controller.autoReconnect)
+                LabeledContent("状态") {
+                    HStack(spacing: 6) {
+                        Text(controller.link.rawValue)
+                        Button("重新读取") { controller.refreshAll() }
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+
+            Section("降噪") {
+                Picker("模式", selection: Binding(get: { state.ancMode }, set: { controller.setANC(mode: $0) })) {
+                    ForEach(ANCMode.allCases) { Text($0.title).tag($0) }
+                }
+                if state.ancMode == .anc {
+                    Picker("等级", selection: Binding(get: { state.ancLevel }, set: { controller.setANCLevel($0) })) {
+                        ForEach(ANCLevel.allCases) { Text($0.title).tag($0) }
+                    }
+                } else if state.ancMode == .awareness {
+                    Picker("透传档位", selection: Binding(get: { state.ancLevel }, set: { controller.setANCLevel($0) })) {
+                        Text("语音增强").tag(ANCLevel.comfort)
+                        Text("普通").tag(ANCLevel.deep)
+                    }
+                }
+
+                Toggle("长按切换降噪", isOn: Binding(get: { state.longTapAnc }, set: { controller.setLongTapAnc($0) }))
+                Picker("长按循环", selection: Binding(get: { state.ancCycle }, set: { controller.setAncCycle($0) })) {
+                    Text("关闭 + 降噪").tag(1)
+                    Text("循环全部").tag(2)
+                    Text("降噪 + 透传").tag(3)
+                    Text("关闭 + 透传").tag(4)
+                }
+            }
+
+            Section("手势与佩戴") {
+                Toggle("滑动调节音量", isOn: Binding(get: { state.swipeEnabled }, set: { controller.setSwipeEnabled($0) }))
+                Toggle("摘下耳机自动暂停", isOn: Binding(get: { state.autoPause }, set: { controller.setAutoPause($0) }))
+            }
+
+            Section("音质") {
+                Picker("EQ 预设", selection: Binding(get: { state.eqPresetID }, set: { controller.setEQ($0) })) {
+                    ForEach(state.eqOptions, id: \.self) { id in
+                        Text(EarbudsState.eqName(id)).tag(id)
+                    }
+                }
+                Picker("音质偏好", selection: Binding(get: { state.soundQuality }, set: { controller.setSoundQuality($0) })) {
+                    Text("连接稳定").tag(0)
+                    Text("音质优先").tag(1)
+                }
+            }
+
+            Section("多设备") {
+                Toggle("双设备连接", isOn: Binding(get: { state.dualConnect }, set: { controller.setDualConnect($0) }))
+                if !state.voiceLanguages.isEmpty {
+                    Picker("语音语言", selection: Binding(get: { state.voiceLanguage }, set: { controller.setVoiceLanguage($0) })) {
+                        ForEach(state.voiceLanguages, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+            }
+
+            Section("设备信息") {
+                LabeledContent("型号", value: state.deviceModel.isEmpty ? "—" : state.deviceModel)
+                LabeledContent("固件", value: state.firmware.isEmpty ? "—" : state.firmware)
+                LabeledContent("硬件", value: state.hardware.isEmpty ? "—" : state.hardware)
+                LabeledContent("序列号", value: state.serial.isEmpty ? "—" : state.serial)
+                LabeledContent("更新时间", value: state.lastUpdate == .distantPast
+                               ? "—" : state.lastUpdate.formatted(date: .omitted, time: .standard))
+            }
+
+            Section("通用") {
+                Toggle("开机自动启动", isOn: $model.launchAtLogin)
+                    .onChange(of: model.launchAtLogin) { _, newValue in
+                        UserDefaults.standard.set(newValue, forKey: "launchAtLogin")
+                        LaunchAgent.set(newValue)
+                    }
+                Toggle("显示桌面面板", isOn: $model.panelVisible)
+                    .onChange(of: model.panelVisible) { _, newValue in AppDelegate.shared?.setPanelVisible(newValue) }
+                Toggle("面板总在最前", isOn: $model.panelOnTop)
+                    .onChange(of: model.panelOnTop) { _, newValue in AppDelegate.shared?.setPanelOnTop(newValue) }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 440, height: 660)
+    }
+}
+
+// MARK: - Launch at login
+
+enum LaunchAgent {
+    static let label = "com.local.freebuds.launcher"
+
+    static var plistURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(label).plist")
+    }
+
+    static var currentProgram: String? {
+        guard let text = try? String(contentsOf: plistURL, encoding: .utf8),
+              let start = text.range(of: "<string>/"),
+              let end = text.range(of: "</string>", range: start.upperBound..<text.endIndex)
+        else { return nil }
+        return String(text[start.lowerBound..<end.lowerBound])
+            .replacingOccurrences(of: "<string>", with: "")
+    }
+
+    static var isEnabled: Bool {
+        FileManager.default.fileExists(atPath: plistURL.path)
+    }
+
+    static func set(_ enabled: Bool) {
+        if enabled {
+            let installed = "/Applications/FreeBuds.app"
+            let appPath = FileManager.default.fileExists(atPath: installed)
+                ? installed : Bundle.main.bundlePath
+            let exe = appPath + "/Contents/MacOS/FreeBuds"
+            let plist = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+                <key>Label</key><string>\(label)</string>
+                <key>ProgramArguments</key><array><string>\(exe)</string></array>
+                <key>RunAtLoad</key><true/>
+                <key>ProcessType</key><string>Interactive</string>
+            </dict>
+            </plist>
+            """
+            try? FileManager.default.createDirectory(at: plistURL.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            try? plist.write(to: plistURL, atomically: true, encoding: .utf8)
+            runLaunchctl(["load", plistURL.path])
+        } else {
+            runLaunchctl(["unload", plistURL.path])
+            try? FileManager.default.removeItem(at: plistURL)
+        }
+    }
+
+    private static func runLaunchctl(_ arguments: [String]) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = arguments
+        try? process.run()
+        process.waitUntilExit()
+    }
+}
