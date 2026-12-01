@@ -1,6 +1,26 @@
 import WidgetKit
 import SwiftUI
 
+// MARK: - 跨系统版本兼容
+//
+// `containerBackground` 是 macOS 14 才有的 API（连 macOS 13 SDK 里都没有），
+// 所以既要判断运行期版本，也要用 `#if compiler` 兜住用旧 SDK 编译的情况。
+
+extension View {
+    @ViewBuilder
+    func widgetBackground<Background: View>(@ViewBuilder _ background: () -> Background) -> some View {
+        #if compiler(>=5.9)
+        if #available(macOS 14.0, *) {
+            self.containerBackground(for: .widget, content: background)
+        } else {
+            ZStack { background(); self }
+        }
+        #else
+        ZStack { background(); self }
+        #endif
+    }
+}
+
 // MARK: - Shared payload (mirrors src/Model.swift; the widget must not link IOBluetooth)
 
 struct WidgetBattery: Codable, Equatable {
@@ -192,6 +212,14 @@ struct FreeBudsWidgetView: View {
 
     private var data: WidgetData { entry.data }
 
+    private var cardBackground: some View {
+        ZStack {
+            Rectangle().fill(.thinMaterial)
+            LinearGradient(colors: [Color.accentColor.opacity(0.10), .clear],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+
     var body: some View {
         switch family {
         case .systemMedium:
@@ -237,13 +265,7 @@ struct FreeBudsWidgetView: View {
             }
         }
         .padding(12)
-        .containerBackground(for: .widget) {
-            ZStack {
-                Rectangle().fill(.thinMaterial)
-                LinearGradient(colors: [Color.accentColor.opacity(0.10), .clear],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
-        }
+        .widgetBackground { cardBackground }
     }
 
     private var medium: some View {
@@ -285,13 +307,7 @@ struct FreeBudsWidgetView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(14)
-        .containerBackground(for: .widget) {
-            ZStack {
-                Rectangle().fill(.thinMaterial)
-                LinearGradient(colors: [Color.accentColor.opacity(0.10), .clear],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
-        }
+        .widgetBackground { cardBackground }
     }
 }
 

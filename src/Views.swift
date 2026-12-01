@@ -368,6 +368,41 @@ final class SettingsModel: ObservableObject {
     @Published var panelOnTop = UserDefaults.standard.bool(forKey: "panelOnTop")
 }
 
+/// 设置页的分组卡片。
+///
+/// 不用 `Form` + `Section`：`formStyle(.grouped)` 需要 macOS 13，而 macOS 12 上
+/// 默认的 Form 是老的扁平布局（没有分组底色、控件顶到边缘）。自己画一套卡片，
+/// macOS 12 / 13 / 14 上观感完全一致，也不用再为 FormStyle 做版本判断。
+struct SettingsCard<Content: View>: View {
+    private let title: String
+    private let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 12)
+
+            VStack(alignment: .leading, spacing: 10) {
+                content
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
+            )
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var controller: FreeBudsController
     @ObservedObject private var model = SettingsModel()
@@ -375,91 +410,131 @@ struct SettingsView: View {
     private var state: EarbudsState { controller.state }
 
     var body: some View {
-        Form {
-            Section("连接") {
-                Toggle("自动连接此 Mac", isOn: $controller.autoReconnect)
-                LabeledContent("状态") {
-                    HStack(spacing: 6) {
-                        Text(controller.link.rawValue)
-                        Button("重新读取") { controller.refreshAll() }
-                            .buttonStyle(.borderless)
-                    }
-                }
-            }
-
-            Section("降噪") {
-                Picker("模式", selection: Binding(get: { state.ancMode }, set: { controller.setANC(mode: $0) })) {
-                    ForEach(ANCMode.allCases) { Text($0.title).tag($0) }
-                }
-                if state.ancMode == .anc {
-                    Picker("等级", selection: Binding(get: { state.ancLevel }, set: { controller.setANCLevel($0) })) {
-                        ForEach(ANCLevel.allCases) { Text($0.title).tag($0) }
-                    }
-                } else if state.ancMode == .awareness {
-                    Picker("透传档位", selection: Binding(get: { state.ancLevel }, set: { controller.setANCLevel($0) })) {
-                        Text("语音增强").tag(ANCLevel.comfort)
-                        Text("普通").tag(ANCLevel.deep)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                SettingsCard("连接") {
+                    switchRow("自动连接此 Mac", isOn: $controller.autoReconnect)
+                    InfoRow("状态", muted: true) {
+                        HStack(spacing: 6) {
+                            Text(controller.link.rawValue)
+                            Button("重新读取") { controller.refreshAll() }
+                                .buttonStyle(.borderless)
+                        }
                     }
                 }
 
-                Toggle("长按切换降噪", isOn: Binding(get: { state.longTapAnc }, set: { controller.setLongTapAnc($0) }))
-                Picker("长按循环", selection: Binding(get: { state.ancCycle }, set: { controller.setAncCycle($0) })) {
-                    Text("关闭 + 降噪").tag(1)
-                    Text("循环全部").tag(2)
-                    Text("降噪 + 透传").tag(3)
-                    Text("关闭 + 透传").tag(4)
-                }
-            }
+                SettingsCard("降噪") {
+                    pickerRow("模式", selection: Binding(get: { state.ancMode },
+                                                         set: { controller.setANC(mode: $0) })) {
+                        ForEach(ANCMode.allCases) { Text($0.title).tag($0) }
+                    }
+                    if state.ancMode == .anc {
+                        pickerRow("等级", selection: Binding(get: { state.ancLevel },
+                                                             set: { controller.setANCLevel($0) })) {
+                            ForEach(ANCLevel.allCases) { Text($0.title).tag($0) }
+                        }
+                    } else if state.ancMode == .awareness {
+                        pickerRow("透传档位", selection: Binding(get: { state.ancLevel },
+                                                                 set: { controller.setANCLevel($0) })) {
+                            Text("语音增强").tag(ANCLevel.comfort)
+                            Text("普通").tag(ANCLevel.deep)
+                        }
+                    }
 
-            Section("手势与佩戴") {
-                Toggle("滑动调节音量", isOn: Binding(get: { state.swipeEnabled }, set: { controller.setSwipeEnabled($0) }))
-                Toggle("摘下耳机自动暂停", isOn: Binding(get: { state.autoPause }, set: { controller.setAutoPause($0) }))
-            }
-
-            Section("音质") {
-                Picker("EQ 预设", selection: Binding(get: { state.eqPresetID }, set: { controller.setEQ($0) })) {
-                    ForEach(state.eqOptions, id: \.self) { id in
-                        Text(EarbudsState.eqName(id)).tag(id)
+                    switchRow("长按切换降噪", isOn: Binding(get: { state.longTapAnc },
+                                                        set: { controller.setLongTapAnc($0) }))
+                    pickerRow("长按循环", selection: Binding(get: { state.ancCycle },
+                                                             set: { controller.setAncCycle($0) })) {
+                        Text("关闭 + 降噪").tag(1)
+                        Text("循环全部").tag(2)
+                        Text("降噪 + 透传").tag(3)
+                        Text("关闭 + 透传").tag(4)
                     }
                 }
-                Picker("音质偏好", selection: Binding(get: { state.soundQuality }, set: { controller.setSoundQuality($0) })) {
-                    Text("连接稳定").tag(0)
-                    Text("音质优先").tag(1)
-                }
-            }
 
-            Section("多设备") {
-                Toggle("双设备连接", isOn: Binding(get: { state.dualConnect }, set: { controller.setDualConnect($0) }))
-                if !state.voiceLanguages.isEmpty {
-                    Picker("语音语言", selection: Binding(get: { state.voiceLanguage }, set: { controller.setVoiceLanguage($0) })) {
-                        ForEach(state.voiceLanguages, id: \.self) { Text($0).tag($0) }
+                SettingsCard("手势与佩戴") {
+                    switchRow("滑动调节音量", isOn: Binding(get: { state.swipeEnabled },
+                                                        set: { controller.setSwipeEnabled($0) }))
+                    switchRow("摘下耳机自动暂停", isOn: Binding(get: { state.autoPause },
+                                                          set: { controller.setAutoPause($0) }))
+                }
+
+                SettingsCard("音质") {
+                    pickerRow("EQ 预设", selection: Binding(get: { state.eqPresetID },
+                                                            set: { controller.setEQ($0) })) {
+                        ForEach(state.eqOptions, id: \.self) { id in
+                            Text(EarbudsState.eqName(id)).tag(id)
+                        }
+                    }
+                    pickerRow("音质偏好", selection: Binding(get: { state.soundQuality },
+                                                             set: { controller.setSoundQuality($0) })) {
+                        Text("连接稳定").tag(0)
+                        Text("音质优先").tag(1)
                     }
                 }
-            }
 
-            Section("设备信息") {
-                LabeledContent("型号", value: state.deviceModel.isEmpty ? "—" : state.deviceModel)
-                LabeledContent("固件", value: state.firmware.isEmpty ? "—" : state.firmware)
-                LabeledContent("硬件", value: state.hardware.isEmpty ? "—" : state.hardware)
-                LabeledContent("序列号", value: state.serial.isEmpty ? "—" : state.serial)
-                LabeledContent("更新时间", value: state.lastUpdate == .distantPast
-                               ? "—" : state.lastUpdate.formatted(date: .omitted, time: .standard))
-            }
-
-            Section("通用") {
-                Toggle("开机自动启动", isOn: $model.launchAtLogin)
-                    .onChange(of: model.launchAtLogin) { _, newValue in
-                        UserDefaults.standard.set(newValue, forKey: "launchAtLogin")
-                        LaunchAgent.set(newValue)
+                SettingsCard("多设备") {
+                    switchRow("双设备连接", isOn: Binding(get: { state.dualConnect },
+                                                       set: { controller.setDualConnect($0) }))
+                    if !state.voiceLanguages.isEmpty {
+                        pickerRow("语音语言", selection: Binding(get: { state.voiceLanguage },
+                                                                 set: { controller.setVoiceLanguage($0) })) {
+                            ForEach(state.voiceLanguages, id: \.self) { Text($0).tag($0) }
+                        }
                     }
-                Toggle("显示桌面面板", isOn: $model.panelVisible)
-                    .onChange(of: model.panelVisible) { _, newValue in AppDelegate.shared?.setPanelVisible(newValue) }
-                Toggle("面板总在最前", isOn: $model.panelOnTop)
-                    .onChange(of: model.panelOnTop) { _, newValue in AppDelegate.shared?.setPanelOnTop(newValue) }
+                }
+
+                SettingsCard("设备信息") {
+                    InfoRow("型号", value: state.deviceModel.isEmpty ? "—" : state.deviceModel)
+                    InfoRow("固件", value: state.firmware.isEmpty ? "—" : state.firmware)
+                    InfoRow("硬件", value: state.hardware.isEmpty ? "—" : state.hardware)
+                    InfoRow("序列号", value: state.serial.isEmpty ? "—" : state.serial)
+                    InfoRow("更新时间", value: state.lastUpdate == .distantPast
+                            ? "—" : state.lastUpdate.formatted(date: .omitted, time: .standard))
+                }
+
+                SettingsCard("通用") {
+                    switchRow("开机自动启动", isOn: $model.launchAtLogin)
+                        .onValueChange(of: model.launchAtLogin) { newValue in
+                            UserDefaults.standard.set(newValue, forKey: "launchAtLogin")
+                            LaunchAgent.set(newValue)
+                        }
+                    switchRow("显示桌面面板", isOn: $model.panelVisible)
+                        .onValueChange(of: model.panelVisible) { newValue in
+                            AppDelegate.shared?.setPanelVisible(newValue)
+                        }
+                    switchRow("面板总在最前", isOn: $model.panelOnTop)
+                        .onValueChange(of: model.panelOnTop) { newValue in
+                            AppDelegate.shared?.setPanelOnTop(newValue)
+                        }
+                }
             }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .formStyle(.grouped)
         .frame(width: 440, height: 660)
+    }
+
+    // MARK: - Rows
+
+    private func switchRow(_ title: String, isOn: Binding<Bool>) -> some View {
+        InfoRow(title) {
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+    }
+
+    private func pickerRow<S: Hashable, C: View>(_ title: String,
+                                                 selection: Binding<S>,
+                                                 @ViewBuilder content: () -> C) -> some View {
+        InfoRow(title) {
+            Picker("", selection: selection, content: content)
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 170)
+        }
     }
 }
 
@@ -507,7 +582,9 @@ enum LaunchAgent {
             try? FileManager.default.createDirectory(at: plistURL.deletingLastPathComponent(),
                                                      withIntermediateDirectories: true)
             try? plist.write(to: plistURL, atomically: true, encoding: .utf8)
-            runLaunchctl(["load", plistURL.path])
+            // 这里故意不 launchctl load：RunAtLoad 会立刻再拉起一个进程，
+            // 和当前正在运行的实例抢同一条 RFCOMM 通道。写好 plist 就够了，
+            // 下次登录生效。
         } else {
             runLaunchctl(["unload", plistURL.path])
             try? FileManager.default.removeItem(at: plistURL)
