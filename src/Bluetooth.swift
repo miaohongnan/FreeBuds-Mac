@@ -72,6 +72,21 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
     private var rxBuffer: [UInt8] = []
     private var profile = DeviceCatalog.generic
 
+    /// 所有会阻塞的 IOBluetooth 调用都走这个串行队列。
+    /// `openConnection` / `closeConnection` / 设备表扫描都会卡住调用者好几秒，
+    /// 一旦放在主线程上，界面会直接冻住（耳机未连接时的表现）。
+    private let ioQueue = DispatchQueue(label: "com.local.freebuds.io", qos: .utility)
+    private var scanInFlight = false
+    private var connectInFlight = false
+    private var connectStartedAt = Date.distantPast
+    private var adoptingAddress: String?
+    /// 断开 / 换设备时递增，用来丢弃还在后台跑的那次连接尝试的结果。
+    private var ioGeneration = 0
+    /// 用户主动点过「断开」后，先别自动连回去。
+    private var userDisconnected = false
+    /// 自动重连的间隔，失败一次放宽一倍，最多 30 秒。
+    private var reconnectDelay: TimeInterval = 8
+
     private var timer: Timer?
     private var opening = false
     private var openStartedAt = Date.distantPast
@@ -103,15 +118,21 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        tick()
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
-        channel?.close()
-        channel = nil
-        device?.closeConnection()
+        let channel = self.channel
+        let device = self.device
+        self.channel = nil
+        self.device = nil
+        ioGeneration += 1
+        connectInFlight = false
+        ioQueue.async {
+            channel?.close()
+            device?.closeConnection()
+        }
     }
 
     /// 重新扫描已配对设备并尝试接管。
@@ -121,51 +142,78 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
 
     /// 手动切换到某台耳机。
     func select(_ candidate: DeviceLocator.Candidate) {
-        channel?.close()
-        channel = nil
-        device?.closeConnection()
+        let channel = self.channel
+        let device = self.device
+        self.channel = nil
+        self.device = nil
+        ioQueue.async {
+            channel?.close()
+            device?.closeConnection()
+        }
         observedConnected = false
         state.connected = false
-        device = nil
+        userDisconnected = false
+        ioGeneration += 1
+        connectInFlight = false
+        reconnectDelay = 8
+        lastConnectAttempt = .distantPast
         DeviceLocator.storedAddress = candidate.address
         adopt(candidate)
-        lastConnectAttempt = Date()
         link = .connecting
     }
 
     private func resolveDevice(force: Bool = false) {
         let now = Date()
-        if !force, now.timeIntervalSince(lastScan) < 5 { return }
+        if !force, now.timeIntervalSince(lastScan) < 6 { return }
+        guard !scanInFlight else { return }
         lastScan = now
+        scanInFlight = true
 
-        candidates = DeviceLocator.paired()
+        // 扫描要问 bluetoothd，可能耗时几百毫秒到几秒，必须离开主线程。
+        ioQueue.async { [weak self] in
+            let candidates = DeviceLocator.paired()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.scanInFlight = false
+                self.applyScan(candidates)
+            }
+        }
+    }
+
+    private func applyScan(_ list: [DeviceLocator.Candidate]) {
+        candidates = list
 
         if let current = currentAddress,
-           let match = candidates.first(where: { $0.address == current }) {
+           let match = list.first(where: { $0.address == current }) {
             if device == nil { adopt(match) }
             return
         }
         if let stored = DeviceLocator.storedAddress,
-           let match = candidates.first(where: { $0.address == stored }) {
+           let match = list.first(where: { $0.address == stored }) {
             adopt(match)
             return
         }
-        if let best = candidates.first(where: { $0.connected }) ?? candidates.first {
+        if let best = list.first(where: { $0.connected }) ?? list.first {
             adopt(best)
             return
         }
 
         device = nil
         currentAddress = nil
+        adoptingAddress = nil
         link = .searching
-        lastError = candidates.isEmpty ? "没有找到已配对的华为耳机" : nil
+        lastError = list.isEmpty ? "没有找到已配对的华为耳机" : nil
     }
 
     private func adopt(_ candidate: DeviceLocator.Candidate) {
-        guard currentAddress != candidate.address || device == nil else { return }
+        // 设备对象是异步创建的，这里用 adoptingAddress 挡住重复接管。
+        if currentAddress == candidate.address, device != nil || adoptingAddress == candidate.address {
+            return
+        }
 
         DeviceLocator.storedAddress = candidate.address
         currentAddress = candidate.address
+        adoptingAddress = candidate.address
 
         profile = DeviceCatalog.match(name: candidate.name) ?? DeviceCatalog.generic
         state.deviceName = candidate.name
@@ -175,30 +223,73 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
         sawTWSBattery = false
         answered.removeAll()
 
-        device = IOBluetoothDevice(addressString: candidate.address)
-        observedConnected = device?.isConnected() ?? false
+        observedConnected = candidate.connected
         if observedConnected { connectedAt = Date().addingTimeInterval(-5) }
         link = observedConnected ? .connecting : .searching
         lastConnectAttempt = .distantPast
+        reconnectDelay = 8
+
+        // IOBluetoothDevice(addressString:) 会查系统设备表，同样放到 IO 队列。
+        ioQueue.async { [weak self] in
+            let device = IOBluetoothDevice(addressString: candidate.address)
+            DispatchQueue.main.async {
+                guard let self, self.currentAddress == candidate.address else { return }
+                self.adoptingAddress = nil
+                self.device = device
+            }
+        }
     }
 
     func connectNow() {
-        guard let device else { return }
-        lastConnectAttempt = Date()
+        userDisconnected = false
+        reconnectDelay = 8
+        lastConnectAttempt = .distantPast
+        requestConnection()
+    }
+
+    /// 真正发起连接。`openConnection()` 是同步阻塞的，必须扔到 IO 队列，
+    /// 否则耳机没开的时候主线程会一直卡在寻呼超时上。
+    private func requestConnection() {
+        guard let device, !connectInFlight else { return }
+        connectInFlight = true
+        connectStartedAt = Date()
         link = .connecting
-        let result = device.openConnection()
-        if result != kIOReturnSuccess {
-            lastError = "连接失败 (\(result))"
+        let generation = ioGeneration
+
+        ioQueue.async { [weak self] in
+            let result = device.openConnection()
+            DispatchQueue.main.async {
+                guard let self, self.ioGeneration == generation else { return }
+                self.connectInFlight = false
+                if result == kIOReturnSuccess {
+                    self.lastError = nil
+                    self.link = .connecting
+                    self.reconnectDelay = 8
+                } else {
+                    self.link = self.observedConnected ? .connecting : .searching
+                    // 耳机在盒子里时寻呼一定失败，逐步放宽重试间隔，
+                    // 既不至于一直空转，也能在耳机取出后很快连上。
+                    self.reconnectDelay = min(self.reconnectDelay * 2, 30)
+                }
+            }
         }
     }
 
     func disconnect() {
-        channel?.close()
-        channel = nil
-        device?.closeConnection()
+        let channel = self.channel
+        let device = self.device
+        self.channel = nil
+        ioQueue.async {
+            channel?.close()
+            device?.closeConnection()
+        }
+        ioGeneration += 1
+        connectInFlight = false
         observedConnected = false
         state.connected = false
         link = .searching
+        userDisconnected = true
+        reconnectDelay = 8
     }
 
     // MARK: - Tick
@@ -215,6 +306,11 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
             opening = false
             pendingChannel = nil
             lastError = "打开控制通道超时"
+        }
+
+        // 兜底：openConnection 理论上会自己超时返回，万一卡太久就把标志放开。
+        if connectInFlight, now.timeIntervalSince(connectStartedAt) > 45 {
+            connectInFlight = false
         }
 
         if let device, device.isConnected() {
@@ -252,12 +348,10 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
                 answered.removeAll()
                 persist()
             }
-            if autoReconnect, now.timeIntervalSince(lastConnectAttempt) > 8 {
+            if autoReconnect, !userDisconnected, !connectInFlight,
+               now.timeIntervalSince(lastConnectAttempt) > reconnectDelay {
                 lastConnectAttempt = now
-                let result = device?.openConnection() ?? kIOReturnError
-                if result == kIOReturnSuccess {
-                    link = .connecting
-                }
+                requestConnection()
             }
         }
     }
@@ -366,12 +460,18 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
 
     private func send(_ command: UInt16, _ tlvs: [(UInt8, [UInt8])] = []) {
         guard let channel, channel.isOpen() else { return }
-        var frame = Hua.encode(command: command, tlvs: tlvs)
-        let result = frame.withUnsafeMutableBufferPointer { buffer -> IOReturn in
-            channel.writeSync(buffer.baseAddress, length: UInt16(buffer.count))
-        }
-        if result != kIOReturnSuccess {
-            lastError = String(format: "写入 %04X 失败 (%d)", command, result)
+        let frame = Hua.encode(command: command, tlvs: tlvs)
+
+        // writeSync 在通道异常时会阻塞，交给 IO 队列，界面不受影响。
+        ioQueue.async { [weak self] in
+            var buffer = frame
+            let result = buffer.withUnsafeMutableBufferPointer { pointer -> IOReturn in
+                channel.writeSync(pointer.baseAddress, length: UInt16(pointer.count))
+            }
+            guard result != kIOReturnSuccess else { return }
+            DispatchQueue.main.async {
+                self?.lastError = String(format: "写入 %04X 失败 (%d)", command, result)
+            }
         }
     }
 

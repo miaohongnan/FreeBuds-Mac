@@ -18,7 +18,7 @@
 
 ## 下载
 
-不想自己编译的话，可以直接下载 [Releases](https://github.com/miaohongnan/FreeBuds-Mac/releases) 里的 `FreeBuds-Mac-v1.1.0.zip`，解压后把 `FreeBuds.app` 拖进「应用程序」即可。
+不想自己编译的话，可以直接下载 [Releases](https://github.com/miaohongnan/FreeBuds-Mac/releases) 里的 `FreeBuds-Mac-v1.1.1.zip`，解压后把 `FreeBuds.app` 拖进「应用程序」即可。
 
 ## 首次打开被系统拦截怎么办
 
@@ -104,6 +104,22 @@ ENABLE_WIDGET=1 ARCHS=universal ./build.sh      # 连小组件一起打包
 ```
 
 > RFCOMM 通道只有在真正的 `.app` bundle 内运行才可用，直接跑编译出的可执行文件无法连接耳机。
+
+### 发布
+
+`tools/gh_push.py` 通过 GitHub 的 Git Data API 提交文件，适合 `git push` 不通的网络环境（只需要能访问 `api.github.com` 和 `uploads.github.com`）。
+
+```bash
+GH_TOKEN=ghp_xxx GH_REPO=owner/FreeBuds-Mac \
+  python3 tools/gh_push.py \
+    --branch main \
+    --message "feat: ..." \
+    --release v1.1.1 \
+    --asset build/FreeBuds-Mac-v1.1.1.zip \
+    --target "$(cat notes.md)"
+```
+
+它会在目标分支 HEAD 之上追加一次提交（不覆盖历史），`--release` 会创建对应 tag 的 Release 并上传资产；同名资产会被替换。`build/` 与 `.DS_Store` 自动跳过。
 
 ### 跨系统版本的兼容做法
 
