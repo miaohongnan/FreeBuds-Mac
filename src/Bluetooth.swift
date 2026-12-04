@@ -3,17 +3,65 @@ import IOBluetooth
 import Combine
 import WidgetKit
 
+/// 已配对设备里的候选耳机。
+enum DeviceLocator {
+    struct Candidate: Identifiable, Equatable {
+        let address: String
+        let name: String
+        let connected: Bool
+
+        var id: String { address }
+    }
+
+    static let defaultsKey = "deviceAddress"
+
+    /// 列出本机所有已配对、且看起来是华为耳机的设备，在线的排前面。
+    static func paired() -> [Candidate] {
+        let devices = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []
+        var result: [Candidate] = []
+        var seen = Set<String>()
+
+        for device in devices {
+            guard let address = device.addressString, !address.isEmpty else { continue }
+            let name = device.name ?? ""
+            guard !name.isEmpty else { continue }
+            guard DeviceCatalog.looksLikeEarbuds(name) else { continue }
+            guard seen.insert(address).inserted else { continue }
+            result.append(Candidate(address: address, name: name, connected: device.isConnected()))
+        }
+
+        return result.sorted { lhs, rhs in
+            if lhs.connected != rhs.connected { return lhs.connected }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    static var storedAddress: String? {
+        get { UserDefaults.standard.string(forKey: defaultsKey) }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: defaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: defaultsKey)
+            }
+        }
+    }
+}
+
 /// Owns the RFCOMM link to the earbuds and keeps `state` up to date.
 /// RFCOMM only works when this code runs inside a proper .app bundle.
 final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelegate {
     static let shared = FreeBudsController()
 
-    static let deviceAddress = "94-08-C7-9D-D6-0A"
     static let channelID: BluetoothRFCOMMChannelID = 1
 
     @Published private(set) var state = EarbudsState()
     @Published private(set) var link: LinkStatus = .searching
     @Published private(set) var lastError: String?
+    /// 已配对的候选耳机，设置页用来切换。
+    @Published private(set) var candidates: [DeviceLocator.Candidate] = []
+    /// 当前连接的蓝牙地址，界面用来高亮。
+    @Published private(set) var currentAddress: String?
     @Published var autoReconnect: Bool {
         didSet { UserDefaults.standard.set(autoReconnect, forKey: "autoReconnect") }
     }
@@ -22,16 +70,24 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
     private var channel: IOBluetoothRFCOMMChannel?
     private var pendingChannel: IOBluetoothRFCOMMChannel?
     private var rxBuffer: [UInt8] = []
+    private var profile = DeviceCatalog.generic
 
     private var timer: Timer?
     private var opening = false
     private var openStartedAt = Date.distantPast
     private var lastOpenAttempt = Date.distantPast
     private var lastConnectAttempt = Date.distantPast
+    private var lastScan = Date.distantPast
     private var observedConnected = false
     private var connectedAt = Date.distantPast
     private var pollCount = 0
     private var lastWidgetReload = Date.distantPast
+
+    // 握手侦测：用来推断未收录机型到底支持哪些功能。
+    private var handshakeAt = Date.distantPast
+    private var answered: Set<UInt16> = []
+    private var probeDone = false
+    private var sawTWSBattery = false
 
     private override init() {
         autoReconnect = UserDefaults.standard.bool(forKey: "autoReconnect")
@@ -42,10 +98,7 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
     // MARK: - Lifecycle
 
     func start() {
-        device = IOBluetoothDevice(addressString: Self.deviceAddress)
-        observedConnected = device?.isConnected() ?? false
-        if observedConnected { connectedAt = Date().addingTimeInterval(-5) }
-        link = observedConnected ? .connecting : .searching
+        resolveDevice(force: true)
 
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(timer, forMode: .common)
@@ -59,6 +112,74 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
         channel?.close()
         channel = nil
         device?.closeConnection()
+    }
+
+    /// 重新扫描已配对设备并尝试接管。
+    func rescan() {
+        resolveDevice(force: true)
+    }
+
+    /// 手动切换到某台耳机。
+    func select(_ candidate: DeviceLocator.Candidate) {
+        channel?.close()
+        channel = nil
+        device?.closeConnection()
+        observedConnected = false
+        state.connected = false
+        device = nil
+        DeviceLocator.storedAddress = candidate.address
+        adopt(candidate)
+        lastConnectAttempt = Date()
+        link = .connecting
+    }
+
+    private func resolveDevice(force: Bool = false) {
+        let now = Date()
+        if !force, now.timeIntervalSince(lastScan) < 5 { return }
+        lastScan = now
+
+        candidates = DeviceLocator.paired()
+
+        if let current = currentAddress,
+           let match = candidates.first(where: { $0.address == current }) {
+            if device == nil { adopt(match) }
+            return
+        }
+        if let stored = DeviceLocator.storedAddress,
+           let match = candidates.first(where: { $0.address == stored }) {
+            adopt(match)
+            return
+        }
+        if let best = candidates.first(where: { $0.connected }) ?? candidates.first {
+            adopt(best)
+            return
+        }
+
+        device = nil
+        currentAddress = nil
+        link = .searching
+        lastError = candidates.isEmpty ? "没有找到已配对的华为耳机" : nil
+    }
+
+    private func adopt(_ candidate: DeviceLocator.Candidate) {
+        guard currentAddress != candidate.address || device == nil else { return }
+
+        DeviceLocator.storedAddress = candidate.address
+        currentAddress = candidate.address
+
+        profile = DeviceCatalog.match(name: candidate.name) ?? DeviceCatalog.generic
+        state.deviceName = candidate.name
+        state.profileID = profile.id
+        state.caps = profile.caps
+        probeDone = false
+        sawTWSBattery = false
+        answered.removeAll()
+
+        device = IOBluetoothDevice(addressString: candidate.address)
+        observedConnected = device?.isConnected() ?? false
+        if observedConnected { connectedAt = Date().addingTimeInterval(-5) }
+        link = observedConnected ? .connecting : .searching
+        lastConnectAttempt = .distantPast
     }
 
     func connectNow() {
@@ -83,8 +204,12 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
     // MARK: - Tick
 
     private func tick() {
-        guard device != nil else { return }
         let now = Date()
+
+        if device == nil {
+            resolveDevice()
+            return
+        }
 
         if opening, now.timeIntervalSince(openStartedAt) > 6 {
             opening = false
@@ -114,6 +239,7 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
                 pollCount += 1
                 send(Cmd.battery)
                 if pollCount % 5 == 0 { send(Cmd.ancRead) }
+                applyProbeIfNeeded(now: now)
             }
         } else {
             if observedConnected {
@@ -122,6 +248,8 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
                 pendingChannel = nil
                 state.connected = false
                 link = .searching
+                probeDone = false
+                answered.removeAll()
                 persist()
             }
             if autoReconnect, now.timeIntervalSince(lastConnectAttempt) > 8 {
@@ -133,6 +261,44 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
             }
         }
     }
+
+    // MARK: - 能力推断
+
+    /// 未收录的机型：握手时把各功能读一遍，谁没应答就说明不支持，
+    /// 界面据此隐藏无效控件。已收录机型以机型表为准，只额外补一个
+    /// 例外——机型表标了「无降噪」但设备真的应答了降噪读取（FreeBuds 3）。
+    private func applyProbeIfNeeded(now: Date) {
+        guard !probeDone, now.timeIntervalSince(handshakeAt) > 3.5 else { return }
+        probeDone = true
+
+        // 链路本身要有反应，否则判定不可信。
+        guard answered.contains(Cmd.battery) else { return }
+
+        if profile.id == DeviceCatalog.genericID {
+            var caps = DeviceCapabilities()
+            caps.anc = answered.contains(Cmd.ancRead)
+            caps.ancLevels = caps.anc
+            caps.ancDynamic = caps.anc
+            caps.voiceBoost = caps.anc
+            caps.ancCycle = caps.anc && answered.contains(Cmd.ancCycleRead)
+            caps.inEar = answered.contains(Cmd.inEar) || answered.contains(Cmd.inEarAlt)
+            caps.eq = answered.contains(Cmd.eqRead)
+            caps.dualConnect = answered.contains(Cmd.dualRead)
+            caps.voiceLanguage = answered.contains(Cmd.voiceRead)
+            caps.autoPause = answered.contains(Cmd.autoPauseRead)
+            caps.swipe = answered.contains(Cmd.swipeRead)
+            caps.longTap = answered.contains(Cmd.longTapRead)
+            caps.soundQuality = answered.contains(Cmd.qualityRead)
+            caps.twsBattery = sawTWSBattery
+            caps.caseBattery = sawTWSBattery
+            caps.eqPresets = answered.contains(Cmd.eqRead) ? state.eqOptions : []
+            state.caps = caps
+        } else if !state.caps.anc, answered.contains(Cmd.ancRead) {
+            state.caps.anc = true
+            state.caps.ancLevels = true
+        }
+    }
+
 
     // MARK: - Channel
 
@@ -210,6 +376,11 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
     }
 
     private func handshake() {
+        handshakeAt = Date()
+        probeDone = false
+        answered.removeAll()
+        sawTWSBattery = false
+
         let commands: [UInt16] = [
             Cmd.deviceInfo, Cmd.battery, Cmd.ancRead, Cmd.autoPauseRead,
             Cmd.longTapRead, Cmd.ancCycleRead, Cmd.swipeRead, Cmd.eqRead,
@@ -225,6 +396,7 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
     // MARK: - Incoming
 
     private func handle(_ packet: Hua.Packet) {
+        answered.insert(packet.command)
         switch packet.command {
         case Cmd.battery, Cmd.batteryChanged:
             applyBattery(packet)
@@ -278,15 +450,63 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
         }
     }
 
+    /// 电量包有两种形态：
+    /// - 真无线机型：TLV 2 = [左, 右, 仓] 三个字节
+    /// - 颈挂 / 头戴：只有 TLV 1 的整体电量
+    /// 机型表已经说明是哪种时以机型表为准，否则按实际收到的字段判断。
     private func applyBattery(_ packet: Hua.Packet) {
-        guard let values = packet.tlvs[2], values.count >= 3 else { return }
-        state.battery.left = Int(values[0])
-        state.battery.right = Int(values[1])
-        state.battery.caseLevel = Int(values[2])
+        let tws = packet.tlvs[2]
+        let global = packet.tlvs[1]?.first
+        let preferGlobal = !state.caps.twsBattery
+
+        var updated = false
+
+        func applyTWS() -> Bool {
+            guard let tws else { return false }
+            if tws.count >= 3 {
+                state.battery.left = Int(tws[0])
+                state.battery.right = Int(tws[1])
+                state.battery.caseLevel = Int(tws[2])
+            } else if tws.count == 2 {
+                state.battery.left = Int(tws[0])
+                state.battery.right = Int(tws[1])
+                state.battery.caseLevel = nil
+            } else {
+                return false
+            }
+            state.battery.global = nil
+            sawTWSBattery = true
+            return true
+        }
+
+        func applyGlobal() -> Bool {
+            guard let global else { return false }
+            state.battery.global = Int(global)
+            state.battery.left = nil
+            state.battery.right = nil
+            state.battery.caseLevel = nil
+            sawTWSBattery = false
+            return true
+        }
+
+        if preferGlobal {
+            updated = applyGlobal() || applyTWS()
+        } else {
+            updated = applyTWS() || applyGlobal()
+        }
+        guard updated else { return }
+
         if let charging = packet.tlvs[3] {
-            state.battery.chargingLeft = charging.count > 0 && charging[0] != 0
-            state.battery.chargingRight = charging.count > 1 && charging[1] != 0
-            state.battery.chargingCase = charging.count > 2 && charging[2] != 0
+            if state.battery.global != nil {
+                let on = charging.contains(1)
+                state.battery.chargingLeft = on
+                state.battery.chargingRight = on
+                state.battery.chargingCase = false
+            } else {
+                state.battery.chargingLeft = charging.count > 0 && charging[0] != 0
+                state.battery.chargingRight = charging.count > 1 && charging[1] != 0
+                state.battery.chargingCase = charging.count > 2 && charging[2] != 0
+            }
         }
         state.lastUpdate = Date()
         persist()
@@ -322,8 +542,20 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
         if let data = packet.tlvs[7], let text = String(bytes: data, encoding: .utf8) { state.firmware = text }
         if let data = packet.tlvs[3], let text = String(bytes: data, encoding: .utf8) { state.hardware = text }
         if let data = packet.tlvs[9], let text = String(bytes: data, encoding: .utf8) { state.serial = text }
-        if let data = packet.tlvs[0x0A], let text = String(bytes: data, encoding: .utf8) { state.deviceModel = text }
+        // 15 = 机型名，10 = 子型号（形如 BTFT0006-000131）。优先用前者。
+        if let data = packet.tlvs[15], let text = readable(data), !text.isEmpty {
+            state.deviceModel = text
+        } else if let data = packet.tlvs[0x0A], let text = readable(data), !text.isEmpty {
+            state.deviceModel = text
+        }
         persist()
+    }
+
+    /// 设备上报的字符串可能是 UTF-8，也可能是国标编码。
+    private func readable(_ data: [UInt8]) -> String? {
+        if let text = String(bytes: data, encoding: .utf8) { return text }
+        let gbk = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+        return String(bytes: data, encoding: String.Encoding(rawValue: gbk))
     }
 
     private func applyLongTap(_ packet: Hua.Packet) {
@@ -346,6 +578,7 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
     // MARK: - Commands from UI
 
     func setANC(mode: ANCMode) {
+        guard state.caps.anc else { return }
         // 单字节写模式：设备自行选择合适档位，透传/关闭都更稳。
         send(Cmd.ancWrite, [(1, [UInt8(mode.rawValue)])])
         state.ancMode = mode
@@ -353,9 +586,14 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
         case .normal:
             state.ancLevel = .balanced
         case .awareness:
-            // 透传只有两档：1 语音增强 / 2 普通；越界值设备会直接忽略。
-            if state.ancLevel != .comfort && state.ancLevel != .deep {
-                state.ancLevel = .comfort
+            if state.caps.voiceBoost {
+                // 透传两档：1 语音增强 / 2 普通
+                if state.ancLevel != .comfort && state.ancLevel != .deep {
+                    state.ancLevel = .comfort
+                }
+            } else {
+                // 没有语音增强的机型只有「普通」一档
+                state.ancLevel = .deep
             }
         case .anc:
             break
@@ -365,6 +603,7 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
     }
 
     func setANCLevel(_ level: ANCLevel) {
+        guard state.caps.anc, state.caps.ancLevels else { return }
         switch state.ancMode {
         case .normal:
             return
@@ -372,9 +611,14 @@ final class FreeBudsController: NSObject, ObservableObject, IOBluetoothRFCOMMCha
             send(Cmd.ancWrite, [(1, [UInt8(ANCMode.anc.rawValue), UInt8(level.rawValue)])])
             state.ancLevel = level
         case .awareness:
-            let mapped: ANCLevel = level == .deep ? .deep : .comfort
-            send(Cmd.ancWrite, [(1, [UInt8(ANCMode.awareness.rawValue), UInt8(mapped.rawValue)])])
-            state.ancLevel = mapped
+            if state.caps.voiceBoost {
+                let mapped: ANCLevel = level == .deep ? .deep : .comfort
+                send(Cmd.ancWrite, [(1, [UInt8(ANCMode.awareness.rawValue), UInt8(mapped.rawValue)])])
+                state.ancLevel = mapped
+            } else {
+                send(Cmd.ancWrite, [(1, [UInt8(ANCMode.awareness.rawValue), UInt8(ANCLevel.deep.rawValue)])])
+                state.ancLevel = .deep
+            }
         }
         state.lastUpdate = Date()
         persist()

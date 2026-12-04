@@ -46,6 +46,8 @@ struct BatteryState: Codable, Equatable {
     var left: Int?
     var right: Int?
     var caseLevel: Int?
+    /// 颈挂 / 头戴这类非真无线机型只上报一个整体电量。
+    var global: Int?
     var chargingLeft = false
     var chargingRight = false
     var chargingCase = false
@@ -55,6 +57,9 @@ struct BatteryState: Codable, Equatable {
         return values.isEmpty ? nil : values.min()
     }
 
+    /// 菜单栏 / 小组件用的主电量。
+    var headline: Int? { earbudsMin ?? global ?? caseLevel }
+
     var isCharging: Bool { chargingLeft || chargingRight || chargingCase }
 }
 
@@ -63,7 +68,6 @@ struct EarbudsState: Codable, Equatable {
     var battery = BatteryState()
     var ancMode: ANCMode = .anc
     var ancLevel: ANCLevel = .balanced
-    var supportsDynamic = true
     var inEarLeft = false
     var inEarRight = false
     var autoPause = true
@@ -80,7 +84,47 @@ struct EarbudsState: Codable, Equatable {
     var firmware = ""
     var serial = ""
     var hardware = ""
+    /// 当前连接的机型能力，界面按它决定显示哪些控件。
+    var caps = DeviceCapabilities()
+    /// 蓝牙名称，用作界面标题
+    var deviceName = ""
+    /// 命中的机型标识，未收录的型号是 generic
+    var profileID = DeviceCatalog.genericID
     var lastUpdate = Date.distantPast
+
+    /// 是否支持「动态」降噪档
+    var supportsDynamic: Bool { caps.ancDynamic }
+
+    /// 界面标题：优先用蓝牙名，其次机型代码，最后兜底。
+    var title: String {
+        if !deviceName.isEmpty { return deviceName }
+        if !deviceModel.isEmpty { return deviceModel }
+        return DeviceCatalog.generic.displayName
+    }
+
+    /// 命中的机型名，未收录时显示提示。
+    var profileName: String {
+        DeviceCatalog.all.first { $0.id == profileID }?.displayName ?? "未收录型号"
+    }
+
+    /// EQ 选项：设备上报过就用设备的，否则用机型预置。
+    var availableEQPresets: [Int] {
+        eqOptions.isEmpty ? caps.eqPresets : eqOptions
+    }
+
+    /// 下拉框当前值：如果设备记住了别的机型的预设（比如从 Pro 2 换成 SE 2），
+    /// 就退回第一个可用项，避免出现空选择框。
+    var eqSelection: Int {
+        let options = availableEQPresets
+        guard !options.isEmpty else { return eqPresetID }
+        return options.contains(eqPresetID) ? eqPresetID : options[0]
+    }
+
+    /// 同理：不支持动态档的机型把「动态」当成「均衡」显示。
+    var ancLevelSelection: ANCLevel {
+        if caps.ancDynamic { return ancLevel }
+        return ancLevel == .dynamic ? .balanced : ancLevel
+    }
 
     static func eqName(_ id: Int) -> String {
         switch id {

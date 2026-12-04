@@ -143,7 +143,8 @@ struct StatusContent: View {
     }
 
     private var ancLevels: [ANCLevel] {
-        controller.state.supportsDynamic ? [.dynamic, .deep, .balanced, .comfort] : [.deep, .balanced, .comfort]
+        guard controller.state.caps.ancLevels else { return [] }
+        return controller.state.caps.ancDynamic ? [.dynamic, .deep, .balanced, .comfort] : [.deep, .balanced, .comfort]
     }
 
     var body: some View {
@@ -171,8 +172,9 @@ struct StatusContent: View {
             .frame(width: 36, height: 36)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("HUAWEI FreeBuds Pro 2")
+                Text(controller.state.title)
                     .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
                 HStack(spacing: 5) {
                     StatusDot(color: linkColor)
                     Text(controller.link.rawValue)
@@ -198,93 +200,118 @@ struct StatusContent: View {
 
     // MARK: Battery
 
+    @ViewBuilder
     private var batteryRow: some View {
         HStack(alignment: .center, spacing: 0) {
-            BatteryRing(title: "左耳", value: isOnline ? controller.state.battery.left : nil,
-                        charging: isOnline && controller.state.battery.chargingLeft,
-                        size: compact ? 66 : 72)
-                .frame(maxWidth: .infinity)
-            BatteryRing(title: "右耳", value: isOnline ? controller.state.battery.right : nil,
-                        charging: isOnline && controller.state.battery.chargingRight,
-                        size: compact ? 66 : 72)
-                .frame(maxWidth: .infinity)
-            BatteryRing(title: "充电盒", value: isOnline ? controller.state.battery.caseLevel : nil,
-                        charging: isOnline && controller.state.battery.chargingCase,
-                        size: compact ? 66 : 72)
-                .frame(maxWidth: .infinity)
+            if controller.state.caps.twsBattery {
+                BatteryRing(title: "左耳", value: isOnline ? controller.state.battery.left : nil,
+                            charging: isOnline && controller.state.battery.chargingLeft,
+                            size: compact ? 66 : 72)
+                    .frame(maxWidth: .infinity)
+                BatteryRing(title: "右耳", value: isOnline ? controller.state.battery.right : nil,
+                            charging: isOnline && controller.state.battery.chargingRight,
+                            size: compact ? 66 : 72)
+                    .frame(maxWidth: .infinity)
+                if controller.state.caps.caseBattery {
+                    BatteryRing(title: "充电盒", value: isOnline ? controller.state.battery.caseLevel : nil,
+                                charging: isOnline && controller.state.battery.chargingCase,
+                                size: compact ? 66 : 72)
+                        .frame(maxWidth: .infinity)
+                }
+            } else {
+                // 颈挂 / 头戴：设备只给一个整体电量
+                BatteryRing(title: "电量", value: isOnline ? controller.state.battery.headline : nil,
+                            charging: isOnline && controller.state.battery.isCharging,
+                            size: compact ? 78 : 84)
+                    .frame(maxWidth: .infinity)
+            }
         }
     }
 
     // MARK: ANC
 
+    @ViewBuilder
     private var ancSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("降噪")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if controller.state.ancMode == .anc {
-                    Text("自适应")
-                        .font(.system(size: 10))
+        if controller.state.caps.anc {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("降噪")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack(spacing: 4) {
-                ForEach(ANCMode.allCases) { mode in
-                    SegmentButton(title: mode.title, selected: controller.state.ancMode == mode) {
-                        controller.setANC(mode: mode)
+                    Spacer()
+                    if controller.state.ancMode == .anc, controller.state.caps.ancDynamic {
+                        Text("自适应")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
                     }
                 }
-            }
 
-            switch controller.state.ancMode {
-            case .anc:
-                HStack(spacing: 6) {
-                    ForEach(ancLevels) { level in
-                        ChipButton(title: level.title, selected: controller.state.ancLevel == level) {
-                            controller.setANCLevel(level)
+                HStack(spacing: 4) {
+                    ForEach(ANCMode.allCases) { mode in
+                        SegmentButton(title: mode.title, selected: controller.state.ancMode == mode) {
+                            controller.setANC(mode: mode)
                         }
                     }
-                    Spacer(minLength: 0)
                 }
-                .padding(.top, 2)
-            case .awareness:
-                HStack(spacing: 6) {
-                    ChipButton(title: "语音增强", selected: controller.state.ancLevel == .comfort) {
-                        controller.setANCLevel(.comfort)
+
+                switch controller.state.ancMode {
+                case .anc:
+                    if !ancLevels.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(ancLevels) { level in
+                                ChipButton(title: level.title, selected: controller.state.ancLevelSelection == level) {
+                                    controller.setANCLevel(level)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.top, 2)
                     }
-                    ChipButton(title: "普通", selected: controller.state.ancLevel == .deep) {
-                        controller.setANCLevel(.deep)
+                case .awareness:
+                    if controller.state.caps.voiceBoost {
+                        HStack(spacing: 6) {
+                            ChipButton(title: "语音增强", selected: controller.state.ancLevel == .comfort) {
+                                controller.setANCLevel(.comfort)
+                            }
+                            ChipButton(title: "普通", selected: controller.state.ancLevel == .deep) {
+                                controller.setANCLevel(.deep)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.top, 2)
                     }
-                    Spacer(minLength: 0)
+                case .normal:
+                    EmptyView()
                 }
-                .padding(.top, 2)
-            case .normal:
-                EmptyView()
             }
+            .opacity(isOnline ? 1 : 0.4)
+            .disabled(!isOnline)
         }
-        .opacity(isOnline ? 1 : 0.4)
-        .disabled(!isOnline)
     }
 
     // MARK: In-ear + auto pause
 
+    @ViewBuilder
     private var footerRow: some View {
-        HStack(spacing: 8) {
-            InEarBadge(side: "L", inEar: controller.state.inEarLeft, available: isOnline)
-            InEarBadge(side: "R", inEar: controller.state.inEarRight, available: isOnline)
-            Spacer(minLength: 0)
-            Toggle(isOn: Binding(get: { controller.state.autoPause },
-                                 set: { controller.setAutoPause($0) })) {
-                Text("摘下暂停")
-                    .font(.system(size: 10))
+        if controller.state.caps.inEar || controller.state.caps.autoPause {
+            HStack(spacing: 8) {
+                if controller.state.caps.inEar {
+                    InEarBadge(side: "L", inEar: controller.state.inEarLeft, available: isOnline)
+                    InEarBadge(side: "R", inEar: controller.state.inEarRight, available: isOnline)
+                }
+                Spacer(minLength: 0)
+                if controller.state.caps.autoPause {
+                    Toggle(isOn: Binding(get: { controller.state.autoPause },
+                                         set: { controller.setAutoPause($0) })) {
+                        Text("摘下暂停")
+                            .font(.system(size: 10))
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .disabled(!isOnline)
+                    .opacity(isOnline ? 1 : 0.4)
+                }
             }
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .disabled(!isOnline)
-            .opacity(isOnline ? 1 : 0.4)
         }
     }
 
@@ -409,9 +436,48 @@ struct SettingsView: View {
 
     private var state: EarbudsState { controller.state }
 
+    private var ancLevelOptions: [ANCLevel] {
+        state.caps.ancDynamic ? [.dynamic, .deep, .balanced, .comfort] : [.deep, .balanced, .comfort]
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                SettingsCard("设备") {
+                    InfoRow("当前设备") {
+                        if controller.candidates.count > 1 {
+                            Picker("", selection: Binding(get: { controller.currentAddress ?? "" },
+                                                          set: { address in
+                                                              if let picked = controller.candidates.first(where: { $0.address == address }) {
+                                                                  controller.select(picked)
+                                                              }
+                                                          })) {
+                                ForEach(controller.candidates) { candidate in
+                                    Text(candidate.name).tag(candidate.address)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 190)
+                        } else {
+                            Text(controller.state.title)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    InfoRow("机型", value: state.profileName)
+                    if state.profileID == DeviceCatalog.genericID {
+                        Text("未收录的型号，功能由设备实际应答推断。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Spacer()
+                        Button("重新扫描") { controller.rescan() }
+                            .controlSize(.small)
+                    }
+                }
+
                 SettingsCard("连接") {
                     switchRow("自动连接此 Mac", isOn: $controller.autoReconnect)
                     InfoRow("状态", muted: true) {
@@ -423,63 +489,85 @@ struct SettingsView: View {
                     }
                 }
 
-                SettingsCard("降噪") {
-                    pickerRow("模式", selection: Binding(get: { state.ancMode },
-                                                         set: { controller.setANC(mode: $0) })) {
-                        ForEach(ANCMode.allCases) { Text($0.title).tag($0) }
-                    }
-                    if state.ancMode == .anc {
-                        pickerRow("等级", selection: Binding(get: { state.ancLevel },
-                                                             set: { controller.setANCLevel($0) })) {
-                            ForEach(ANCLevel.allCases) { Text($0.title).tag($0) }
+                if state.caps.anc {
+                    SettingsCard("降噪") {
+                        pickerRow("模式", selection: Binding(get: { state.ancMode },
+                                                             set: { controller.setANC(mode: $0) })) {
+                            ForEach(ANCMode.allCases) { Text($0.title).tag($0) }
                         }
-                    } else if state.ancMode == .awareness {
-                        pickerRow("透传档位", selection: Binding(get: { state.ancLevel },
+                        if state.ancMode == .anc, state.caps.ancLevels {
+                            pickerRow("等级", selection: Binding(get: { state.ancLevelSelection },
                                                                  set: { controller.setANCLevel($0) })) {
-                            Text("语音增强").tag(ANCLevel.comfort)
-                            Text("普通").tag(ANCLevel.deep)
+                                ForEach(ancLevelOptions, id: \.self) { Text($0.title).tag($0) }
+                            }
+                        } else if state.ancMode == .awareness, state.caps.voiceBoost {
+                            pickerRow("透传档位", selection: Binding(get: { state.ancLevel },
+                                                                     set: { controller.setANCLevel($0) })) {
+                                Text("语音增强").tag(ANCLevel.comfort)
+                                Text("普通").tag(ANCLevel.deep)
+                            }
+                        }
+
+                        if state.caps.longTap {
+                            switchRow("长按切换降噪", isOn: Binding(get: { state.longTapAnc },
+                                                                set: { controller.setLongTapAnc($0) }))
+                        }
+                        if state.caps.ancCycle {
+                            pickerRow("长按循环", selection: Binding(get: { state.ancCycle },
+                                                                     set: { controller.setAncCycle($0) })) {
+                                Text("关闭 + 降噪").tag(1)
+                                Text("循环全部").tag(2)
+                                Text("降噪 + 透传").tag(3)
+                                Text("关闭 + 透传").tag(4)
+                            }
                         }
                     }
-
-                    switchRow("长按切换降噪", isOn: Binding(get: { state.longTapAnc },
-                                                        set: { controller.setLongTapAnc($0) }))
-                    pickerRow("长按循环", selection: Binding(get: { state.ancCycle },
-                                                             set: { controller.setAncCycle($0) })) {
-                        Text("关闭 + 降噪").tag(1)
-                        Text("循环全部").tag(2)
-                        Text("降噪 + 透传").tag(3)
-                        Text("关闭 + 透传").tag(4)
-                    }
                 }
 
-                SettingsCard("手势与佩戴") {
-                    switchRow("滑动调节音量", isOn: Binding(get: { state.swipeEnabled },
-                                                        set: { controller.setSwipeEnabled($0) }))
-                    switchRow("摘下耳机自动暂停", isOn: Binding(get: { state.autoPause },
-                                                          set: { controller.setAutoPause($0) }))
-                }
-
-                SettingsCard("音质") {
-                    pickerRow("EQ 预设", selection: Binding(get: { state.eqPresetID },
-                                                            set: { controller.setEQ($0) })) {
-                        ForEach(state.eqOptions, id: \.self) { id in
-                            Text(EarbudsState.eqName(id)).tag(id)
+                if state.caps.swipe || state.caps.autoPause {
+                    SettingsCard("手势与佩戴") {
+                        if state.caps.swipe {
+                            switchRow("滑动调节音量", isOn: Binding(get: { state.swipeEnabled },
+                                                                set: { controller.setSwipeEnabled($0) }))
+                        }
+                        if state.caps.autoPause {
+                            switchRow("摘下耳机自动暂停", isOn: Binding(get: { state.autoPause },
+                                                                  set: { controller.setAutoPause($0) }))
                         }
                     }
-                    pickerRow("音质偏好", selection: Binding(get: { state.soundQuality },
-                                                             set: { controller.setSoundQuality($0) })) {
-                        Text("连接稳定").tag(0)
-                        Text("音质优先").tag(1)
+                }
+
+                if state.caps.eq || state.caps.soundQuality {
+                    SettingsCard("音质") {
+                        if state.caps.eq {
+                            pickerRow("EQ 预设", selection: Binding(get: { state.eqSelection },
+                                                                    set: { controller.setEQ($0) })) {
+                                ForEach(state.availableEQPresets, id: \.self) { id in
+                                    Text(EarbudsState.eqName(id)).tag(id)
+                                }
+                            }
+                        }
+                        if state.caps.soundQuality {
+                            pickerRow("音质偏好", selection: Binding(get: { state.soundQuality },
+                                                                 set: { controller.setSoundQuality($0) })) {
+                                Text("连接稳定").tag(0)
+                                Text("音质优先").tag(1)
+                            }
+                        }
                     }
                 }
 
-                SettingsCard("多设备") {
-                    switchRow("双设备连接", isOn: Binding(get: { state.dualConnect },
-                                                       set: { controller.setDualConnect($0) }))
-                    if !state.voiceLanguages.isEmpty {
-                        pickerRow("语音语言", selection: Binding(get: { state.voiceLanguage },
-                                                                 set: { controller.setVoiceLanguage($0) })) {
-                            ForEach(state.voiceLanguages, id: \.self) { Text($0).tag($0) }
+                if state.caps.dualConnect || state.caps.voiceLanguage {
+                    SettingsCard("多设备") {
+                        if state.caps.dualConnect {
+                            switchRow("双设备连接", isOn: Binding(get: { state.dualConnect },
+                                                               set: { controller.setDualConnect($0) }))
+                        }
+                        if state.caps.voiceLanguage, !state.voiceLanguages.isEmpty {
+                            pickerRow("语音语言", selection: Binding(get: { state.voiceLanguage },
+                                                                     set: { controller.setVoiceLanguage($0) })) {
+                                ForEach(state.voiceLanguages, id: \.self) { Text($0).tag($0) }
+                            }
                         }
                     }
                 }

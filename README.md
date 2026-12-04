@@ -14,16 +14,71 @@
 - **低电量提醒**：≤ 20% 系统通知（回到 25% 以上或开始充电复位）
 - **开机自启**：默认开启，可在设置里关闭
 - **两种界面**：菜单栏图标（电量百分比）+ 桌面悬浮玻璃面板，面板可置顶、可拖动
+- **多机型**：自动识别已配对的耳机，按机型支持的功能显示界面；同时配对多副时可在设置里切换
 
 ## 下载
 
-不想自己编译的话，可以直接下载 [Releases](https://github.com/miaohongnan/FreeBuds-Mac/releases) 里的 `FreeBuds-Mac-v1.0.2.zip`，解压后把 `FreeBuds.app` 拖进「应用程序」即可。
+不想自己编译的话，可以直接下载 [Releases](https://github.com/miaohongnan/FreeBuds-Mac/releases) 里的 `FreeBuds-Mac-v1.1.0.zip`，解压后把 `FreeBuds.app` 拖进「应用程序」即可。
+
+## 首次打开被系统拦截怎么办
+
+**先看这一节**，否则一定会卡住。
+
+双击后如果弹出下面这类提示，**不是软件坏了，也不是系统版本不够**：
+
+> 「FreeBuds」需要更新。请联系开发者了解更多信息。
+> 或：「FreeBuds」已损坏，无法打开。你应该将它移到废纸篓。
+
+原因是这个包用 **ad-hoc 签名**（没有 Apple 开发者证书，也就没法做公证 notarization），浏览器下载时又给它打上了 `com.apple.quarantine` 隔离标记，Gatekeeper 评估时不认这种签名，直接拒绝。
+
+注意：这种弹窗通常**只有「好」一个按钮，没有「仍要打开」**，所以右键 → 打开是没有用的。正确的解法是去掉隔离标记，在「终端」里执行一次（把路径换成你实际放的位置）：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/FreeBuds.app
+```
+
+之后正常双击即可，不需要每次执行。
+
+判断签名是否完好（能对上就不存在文件损坏问题）：
+
+```bash
+codesign --verify --deep --strict /Applications/FreeBuds.app && echo "签名有效"
+```
+
+> 想彻底免掉这一步，只能买 Apple Developer ID（99 美元/年）做签名 + 公证后重新发布，与代码无关。
 
 ## 系统要求
 
 - **macOS 12 Monterey 或更新**，Intel Mac 与 Apple Silicon 都支持（macOS 12.7.6 / Intel Xeon 实测）
-- 支持 SPP 私有协议的华为蓝牙耳机（FreeBuds Pro 2 实测；其它型号未验证）
+- 耳机需要先在本机蓝牙里配对过（系统「蓝牙」设置里出现过即可）
 - 首次运行需要在系统弹窗里允许使用蓝牙
+
+## 支持机型
+
+不需要手动填蓝牙地址：程序启动时会扫描已配对的华为耳机，自动选一台（优先当前已连接的），
+并在设置页「设备」里列出全部候选，可随时切换。
+
+| 机型 | 降噪 | 降噪档位 | 佩戴检测 | EQ | 双设备 | 电量 |
+| --- | --- | --- | --- | --- | --- | --- |
+| FreeBuds Pro 2 / 3 / 4 / 5 | ✅ | 四档 + 动态 | ✅ | ✅ | ✅ | 左 / 右 / 盒 |
+| FreeBuds Pro | ✅ | 四档 + 动态 | ✅ | — | ✅ | 左 / 右 / 盒 |
+| FreeBuds 5i / 6i | ✅ | 四档 + 动态 | ✅ | ✅ | ✅ | 左 / 右 / 盒 |
+| FreeBuds 4i、荣耀 Earbuds 2 系列 | ✅ | 开 / 关 | ✅ | — | — | 左 / 右 / 盒 |
+| FreeBuds 3 | — | — | ✅ | — | — | 左 / 右 / 盒 |
+| FreeBuds SE | — | — | — | — | — | 左 / 右 / 盒 |
+| FreeBuds SE 2 | — | — | — | ✅ | — | 左 / 右 / 盒 |
+| FreeBuds SE 4 ANC | ✅ | 四档 + 动态 | — | ✅ | — | 左 / 右 / 盒 |
+| FreeClip | ✅ | 四档 + 动态 | ✅ | ✅ | ✅ | 左 / 右 / 盒 |
+| FreeClip 2 | — | — | ✅ | ✅ | ✅ | 左 / 右 / 盒 |
+| FreeBuds Studio | ✅ | 四档 + 动态 | — | ✅ | — | 整体电量 |
+| FreeLace Pro | ✅ | 三档 | — | — | — | 整体电量 |
+| FreeLace Pro 2 | ✅ | 四档 + 动态 | — | ✅ | ✅ | 整体电量 |
+
+**表里没有的型号也能直接用**：程序会在握手时把各项功能读一遍，哪个没应答就隐藏对应控件，
+所以界面只会出现这台设备真正支持的东西（机型名会显示「未收录型号」）。
+
+功能对应关系参考 [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) 的各机型驱动配置。
+颈挂与头戴只上报一个整体电量，所以电量位置显示单个环而不是三个。
 
 ## 构建
 
@@ -58,6 +113,32 @@ ENABLE_WIDGET=1 ARCHS=universal ./build.sh      # 连小组件一起打包
 - `LabeledContent` / `formStyle(.grouped)`（macOS 13+）：设置页改用自己画的 `SettingsCard` + `InfoRow`，一套布局在 12 / 13 / 14 上外观一致，也不再需要版本判断
 - `containerBackground`（macOS 14+，连 macOS 13 SDK 里都没有）：Widget 里用 `#if compiler(>=5.9)` + `if #available` 双层兜底，旧 SDK 编译时退回普通 `ZStack` 背景
 
+### 多机型适配的做法
+
+机型差异没有散落到界面代码里，都收敛到 [`src/Devices.swift`](src/Devices.swift) 的能力位：
+
+```swift
+struct DeviceCapabilities {
+    var anc: Bool          // 有没有降噪
+    var ancLevels: Bool    // 降噪有没有档位
+    var ancDynamic: Bool   // 有没有「动态」档
+    var inEar: Bool        // 上不上报佩戴状态
+    var eq: Bool           // 有没有 EQ
+    var twsBattery: Bool   // 三段电量还是整体电量
+    // ...
+}
+```
+
+`DeviceCatalog` 按蓝牙设备名把机型映射到能力集，界面只判断能力位，不判断机型名。
+加新机型就是往机型表里加一条；完全不认识的型号落到 `generic`，握手后按实际应答裁剪：
+
+```swift
+caps.anc = answered.contains(Cmd.ancRead)      // 没应答 = 不支持
+caps.eq  = answered.contains(Cmd.eqRead)
+```
+
+设备发现同样不依赖固定地址：`DeviceLocator.paired()` 过滤已配对设备里的华为耳机，
+优先当前已连接的那台，用户选择会记进 `UserDefaults`。
 
 ## 协议
 
@@ -76,6 +157,8 @@ ENABLE_WIDGET=1 ARCHS=universal ./build.sh      # 连小组件一起打包
 
 ## 已知限制
 
+- **机型表只有 FreeBuds Pro 2 做过真机验证**，其余型号是按 OpenFreebuds 的同类驱动配置推导的；未收录型号靠握手应答推断，可能出现个别功能误判（重启应用会重新探测一次）。
+- **没有 Apple 开发者签名**：`build.sh` 用 ad-hoc 签名（`codesign -s -`），本地编译出的包能直接运行，但下载来的副本带隔离标记会被 Gatekeeper 拦下，需要按上面的[首次打开被系统拦截怎么办](#首次打开被系统拦截怎么办)处理一次。
 - **系统 WidgetKit 小组件默认不打包**：手写的 `.appex` 在 macOS 14+ 的 ExtensionKit bootstrap 阶段需要正常签名，否则会崩溃（`EXC_BREAKPOINT`）；ad-hoc 签名下扩展也不一定被 `pluginkit` 注册。代码已经改好在 macOS 12 / 13 / 14 都能编译（`ENABLE_WIDGET=1` 可打包试），但没有真机签名环境时不建议启用，桌面悬浮面板是更稳的替代。
 - 耳机同时连接手机和 Mac 时，SPP 控制通道可能被手机占用，此时读写会没有响应。
 - 非华为官方工具，仅供个人使用。

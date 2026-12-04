@@ -14,7 +14,7 @@ final class BatteryNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func check(_ state: EarbudsState, connected: Bool) {
-        guard connected, let min = state.battery.earbudsMin else {
+        guard connected, let min = state.battery.headline else {
             armed = true
             return
         }

@@ -99,9 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem.button else { return }
         switch controller.link {
         case .connected:
-            if let min = state.battery.earbudsMin {
+            if let level = state.battery.headline {
                 let bolt = state.battery.isCharging ? "⚡" : ""
-                button.title = " \(min)%\(bolt)"
+                button.title = " \(level)%\(bolt)"
             } else {
                 button.title = ""
             }
